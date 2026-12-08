@@ -19,13 +19,6 @@ let dashboard;
 let tab = 'sessions';
 let range;
 let busy = false;
-let selectedPlayer = localStorage.getItem('badminton.player') || '';
-
-function selectPlayer(id) {
-  selectedPlayer = id;
-  localStorage.setItem('badminton.player', id);
-}
-
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [name, value] of Object.entries(attrs)) {
@@ -118,7 +111,6 @@ async function refresh() {
     return;
   }
   dashboard = result ?? { ...await api('dashboard', {}, true), me: null };
-  if (!dashboard.players.some(player => player.id === selectedPlayer && player.active)) selectPlayer('');
   await render();
 }
 
@@ -152,7 +144,7 @@ function playerName(id) {
 function playerSelect(title, name, players = dashboard.players, attrs = {}) {
   return el('label', {}, title, el('select', { name, required: true, ...attrs },
     el('option', { value: '' }, 'Choose player'),
-    players.map(player => el('option', { value: player.id, selected: Boolean(attrs.onchange) && player.id === selectedPlayer }, player.name))
+    players.map(player => el('option', { value: player.id }, player.name))
   ));
 }
 
@@ -161,8 +153,18 @@ function cents(value) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
 }
 
-function amount() {
-  return field('Court fee (€)', 'amount', { type: 'number', min: '0', max: '100000', step: '0.01', value: '0' });
+function amount(label, name = 'amount', optional = false) {
+  return field(label + ' (€)', name, {
+    type: 'number', min: optional ? '0' : '0.01', max: '100000', step: '0.01', value: optional ? '0' : null
+  });
+}
+
+function expenseForm(session) {
+  return form('Add expense', data => mutate('add_expense', { ...data, session: session.id, cents: cents(data.amount) }),
+    el('label', {}, 'Expense type', el('select', { name: 'kind' },
+      el('option', { value: 'court' }, 'Court'),
+      el('option', { value: 'shuttle' }, 'Shuttlecocks'))),
+    amount('Amount'), playerSelect('Paid by', 'player'));
 }
 
 function sessionForm(session) {
@@ -178,7 +180,6 @@ function sessionForm(session) {
 
 function sessionCard(session) {
   const info = id => session.attendance.find(row => row.player_id === id);
-  const own = info(selectedPlayer)?.response;
   const future = Date.parse(session.starts_at) > Date.now();
   const scheduled = session.status === 'scheduled';
   const timing = session.rsvp_open ? 'RSVP open' : future && scheduled
@@ -187,25 +188,39 @@ function sessionCard(session) {
   const card = el('section', {},
     el('h3', {}, session.venue),
     el('p', {}, displayTime.formatRange(new Date(session.starts_at), new Date(session.ends_at))),
-    el('p', { class: 'muted' }, timing),
-    selectedPlayer ? el('p', {}, 'Your RSVP · ' + (own === 'in' ? 'IN' : own === 'out' ? 'OUT' : 'Pending')) : null,
-    el('p', {}, 'IN · ' + (session.attendance.filter(row => row.response === 'in').map(row => playerName(row.player_id)).join(', ') || 'None yet')),
-    el('p', {}, 'OUT · ' + (session.attendance.filter(row => row.response === 'out').map(row => playerName(row.player_id)).join(', ') || 'None yet'))
+    el('p', { class: 'muted' }, timing)
   );
+  if (scheduled && !session.ended) {
+    const players = dashboard.players.filter(player => player.active);
+    const count = response => players.filter(player => info(player.id)?.response === response).length;
+    card.append(el('div', { class: 'voting' },
+      el('h4', {}, 'Will you play?'),
+      el('p', { class: 'muted' }, count('in') + ' IN · ' + count('out') + ' OUT · ' +
+        (players.length - count('in') - count('out')) + ' waiting'),
+      ...players.map(player => el('div', { class: 'vote-row' }, el('strong', {}, player.name),
+        ...['in', 'out'].map(response => {
+          const selected = info(player.id)?.response === response;
+          return el('button', {
+            type: 'button', class: selected ? 'vote selected-' + response : 'vote secondary',
+            'aria-label': player.name + ' ' + response.toUpperCase(),
+            'aria-pressed': String(selected), disabled: !session.rsvp_open,
+            onclick: event => run(async () => {
+              await api('rsvp', { session: session.id, player: player.id, response }, true);
+              await refresh();
+            }, event.currentTarget)
+          }, response.toUpperCase());
+        })))
+    ));
+  }
   if (session.status === 'completed') {
     const attended = session.attendance.filter(row => row.attended);
     card.append(el('p', {}, 'Played · ' + (attended.map(row => playerName(row.player_id)).join(', ') || 'No attendance recorded')));
   }
-  if (session.rsvp_open) card.append(el('div', { class: 'row' },
-    ...['in', 'out'].map(response => button(response.toUpperCase(), async () => {
-      if (!selectedPlayer) throw new Error('Choose your name first.');
-      await api('rsvp', { session: session.id, player: selectedPlayer, response }, true);
-      await refresh();
-    }, own !== response))
-  ));
-
-  if (session.expenses.length) card.append(el('ul', {}, session.expenses.map(expense => el('li', {},
-    playerName(expense.payer_id) + ' paid ' + euro.format(expense.cents / 100) + (expense.description ? ' · ' + expense.description : '')
+  if (session.expenses.length) card.append(el('ul', { class: 'expenses' }, session.expenses.map(expense => el('li', {},
+    (expense.kind === 'shuttle' ? 'Shuttlecocks' : 'Court') + ' · ' + euro.format(expense.cents / 100) + ' · ' + playerName(expense.payer_id),
+    dashboard.me?.admin && scheduled ? button('Remove', async () => {
+      if (confirm('Remove this expense?')) await mutate('remove_expense', { session: session.id, expense: expense.id });
+    }, true) : null
   ))));
 
   if (dashboard.me?.admin && scheduled) {
@@ -215,23 +230,33 @@ function sessionCard(session) {
         if (confirm('Cancel this session?')) await mutate('cancel', { session: session.id });
       }, true));
     }
+    if (future && !session.rsvp_open) controls.append(button('Open voting now', () => mutate('open', { session: session.id }), true));
+    controls.append(expenseForm(session));
     if (session.ended) {
       const players = dashboard.players.filter(player => player.active || info(player.id));
       controls.append(form('Confirm session and split cost', async data => {
         const attendees = data.attendees || [];
         const cost = cents(data.amount);
+        const shuttleCost = cents(data.shuttle_amount);
         if (!attendees.length) throw new Error('Select at least one player who attended.');
         if (cost && !data.player) throw new Error('Choose who paid the court fee.');
-        await mutate('confirm_play', { session: session.id, attendees, player: data.player || null, cents: cost });
+        if (shuttleCost && !data.shuttle_player) throw new Error('Choose who paid for the shuttlecocks.');
+        await mutate('confirm_play', {
+          session: session.id, attendees, player: data.player || null, cents: cost,
+          shuttle_player: data.shuttle_player || null, shuttle_cents: shuttleCost
+        });
       },
       el('fieldset', {}, el('legend', {}, 'Who actually played?'), players.map(player =>
         el('label', { class: 'row choice' }, el('input', {
           type: 'checkbox', name: 'attendees', value: player.id,
           checked: info(player.id)?.attended || info(player.id)?.response === 'in'
         }), player.name))),
-      amount(), playerSelect('Paid by', 'player', dashboard.players, { required: false })));
+      el('div', { class: 'fields' }, amount('Extra court fee', 'amount', true),
+        playerSelect('Court paid by', 'player', dashboard.players, { required: false })),
+      el('div', { class: 'fields' }, amount('Extra shuttlecock cost', 'shuttle_amount', true),
+        playerSelect('Shuttlecocks paid by', 'shuttle_player', dashboard.players, { required: false }))));
     }
-    if (future || session.ended) card.append(controls);
+    card.append(controls);
   }
   return card;
 }
@@ -241,11 +266,6 @@ function sessionsView() {
   const history = dashboard.sessions.filter(s => s.status !== 'scheduled');
   return [el('h2', {}, 'Scheduled sessions'),
     dashboard.me?.admin ? el('details', { class: 'card' }, el('summary', {}, 'New court booking'), sessionForm()) : null,
-    dashboard.players.some(player => player.active) ? el('section', {}, playerSelect('Your name', 'player',
-      dashboard.players.filter(player => player.active), { required: false, onchange: e => {
-        selectPlayer(e.target.value);
-        run(render);
-      } })) : null,
     open.length ? open.map(sessionCard) : el('p', { class: 'card' }, 'No sessions scheduled.'),
     el('h2', {}, 'Recent history'),
     history.length ? history.map(sessionCard) : el('p', { class: 'card' }, 'No past sessions yet.')].flat().filter(Boolean);
@@ -280,10 +300,11 @@ async function financesView() {
         field('From', 'from', { type: 'date', value: range.from }),
         field('Through', 'to', { type: 'date', value: range.to }))),
     el('p', {}, 'Bookings · ' + report.bookings + '   |   Played · ' + report.played.length +
-      '   |   Total court costs · ' + money(report.balances.reduce((sum, row) => sum + row.expense_paid_cents, 0))),
-    table(['Player', 'Share', 'Paid for sessions', 'Sent', 'Received', 'Due', 'Owed back'], report.balances.map(row => [
-      row.player_name, money(row.cost_cents), money(row.expense_paid_cents), money(row.transfer_sent_cents),
-      money(row.transfer_received_cents), money(Math.max(0, -row.balance_cents)), money(Math.max(0, row.balance_cents))
+      '   |   Court · ' + money(report.balances.reduce((sum, row) => sum + row.court_paid_cents, 0)) +
+      '   |   Shuttlecocks · ' + money(report.balances.reduce((sum, row) => sum + row.shuttle_paid_cents, 0))),
+    table(['Player', 'Days played', 'Court paid', 'Shuttlecocks paid', 'Total paid', 'Share', 'Due', 'Owed back'], report.balances.map(row => [
+      row.player_name, row.days_played, money(row.court_paid_cents), money(row.shuttle_paid_cents),
+      money(row.expense_paid_cents), money(row.cost_cents), money(Math.max(0, -row.balance_cents)), money(Math.max(0, row.balance_cents))
     ])),
     el('h3', {}, 'Played sessions'),
     report.played.length ? table(['Date', 'Venue', 'Played'], report.played.map(session => [
@@ -293,7 +314,10 @@ async function financesView() {
     report.transfers.length ? table(['Date', 'From', 'To', 'Amount'], report.transfers.map(row => [
       localTime.format(new Date(row.paid_at)).slice(0, 10), playerName(row.sender_id), playerName(row.receiver_id), money(row.cents)
     ])) : el('p', {}, 'No transfers in this date range.'),
-
+    dashboard.me?.admin ? el('details', {}, el('summary', {}, 'Record settlement payment'),
+      form('Record payment', data => mutate('transfer', { ...data, cents: cents(data.amount) }),
+        playerSelect('Paid by', 'sender'), playerSelect('Paid to', 'receiver'),
+        field('Date', 'date', { type: 'date', value: today, max: today }), amount('Amount'))) : null
   );
 }
 

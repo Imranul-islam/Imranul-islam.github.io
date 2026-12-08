@@ -34,3 +34,10 @@ li{margin:6px 0}
 @media(max-width:550px){.top,main{padding:13px}.top{align-items:flex-start}section,.card{padding:15px}.fields{align-items:flex-end}}
 .choice{flex-direction:row;align-items:center;font-size:1rem}
 fieldset{border:1px solid var(--line);border-radius:8px;min-width:0}
+.voting{max-width:560px;margin:18px 0}
+.voting h4{margin:0 0 4px;font-size:1.05rem}
+.vote-row{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,68px);align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.vote{min-height:44px}
+.vote:disabled{cursor:default}
+.selected-out{background:#9d252a;border-color:#9d252a}
+.expenses li button{margin-left:10px}
