@@ -192,11 +192,16 @@ function sessionCard(session) {
   );
   if (scheduled && !session.ended) {
     const players = dashboard.players.filter(player => player.active);
-    const count = response => players.filter(player => info(player.id)?.response === response).length;
+    const voted = response => players.filter(player => info(player.id)?.response === response);
+    const inPlayers = voted('in');
+    const outPlayers = voted('out');
     card.append(el('div', { class: 'voting' },
       el('h4', {}, 'Will you play?'),
-      el('p', { class: 'muted' }, count('in') + ' IN · ' + count('out') + ' OUT · ' +
-        (players.length - count('in') - count('out')) + ' waiting'),
+      el('p', { class: 'vote-summary', role: 'status' },
+        inPlayers.length + ' playing · ' + outPlayers.length + ' out · ' +
+        (players.length - inPlayers.length - outPlayers.length) + ' waiting'),
+      el('p', {}, 'IN: ' + (inPlayers.map(player => player.name).join(', ') || 'None yet')),
+      el('p', {}, 'OUT: ' + (outPlayers.map(player => player.name).join(', ') || 'None yet')),
       ...players.map(player => el('div', { class: 'vote-row' }, el('strong', {}, player.name),
         ...['in', 'out'].map(response => {
           const selected = info(player.id)?.response === response;
@@ -215,6 +220,9 @@ function sessionCard(session) {
   if (session.status === 'completed') {
     const attended = session.attendance.filter(row => row.attended);
     card.append(el('p', {}, 'Played · ' + (attended.map(row => playerName(row.player_id)).join(', ') || 'No attendance recorded')));
+    if (session.shares?.length) card.append(el('details', {}, el('summary', {}, 'Cost per player'),
+      el('ul', {}, session.shares.map(share => el('li', {},
+        playerName(share.player_id) + ' · ' + euro.format(share.cents / 100))))));
   }
   if (session.expenses.length) card.append(el('ul', { class: 'expenses' }, session.expenses.map(expense => el('li', {},
     (expense.kind === 'shuttle' ? 'Shuttlecocks' : 'Court') + ' · ' + euro.format(expense.cents / 100) + ' · ' + playerName(expense.payer_id),
@@ -294,7 +302,14 @@ async function financesView() {
   range ??= { from: today.slice(0, 8) + '01', to: today };
   const report = await api('report', range, true);
   const money = value => euro.format(value / 100);
+  const signed = value => (value > 0 ? '+' : value < 0 ? '−' : '') + money(Math.abs(value));
+  const [year, month] = today.split('-').map(Number);
+  const preset = (label, months) => button(label, async () => {
+    range = { from: new Date(Date.UTC(year, month - months, 1)).toISOString().slice(0, 10), to: today };
+    await render();
+  }, true);
   return el('section', {}, el('h2', {}, 'Balances and settlements'),
+    el('div', { class: 'row' }, preset('This month', 1), preset('Last 2 months', 2), preset('Last 3 months', 3)),
     form('Show report', async data => { range = data; await render(); },
       el('div', { class: 'fields' },
         field('From', 'from', { type: 'date', value: range.from }),
@@ -302,9 +317,11 @@ async function financesView() {
     el('p', {}, 'Bookings · ' + report.bookings + '   |   Played · ' + report.played.length +
       '   |   Court · ' + money(report.balances.reduce((sum, row) => sum + row.court_paid_cents, 0)) +
       '   |   Shuttlecocks · ' + money(report.balances.reduce((sum, row) => sum + row.shuttle_paid_cents, 0))),
-    table(['Player', 'Days played', 'Court paid', 'Shuttlecocks paid', 'Total paid', 'Share', 'Due', 'Owed back'], report.balances.map(row => [
-      row.player_name, row.days_played, money(row.court_paid_cents), money(row.shuttle_paid_cents),
-      money(row.expense_paid_cents), money(row.cost_cents), money(Math.max(0, -row.balance_cents)), money(Math.max(0, row.balance_cents))
+    el('p', { class: 'muted' }, '+ is owed back to the player. − is what the player still owes. Recorded settlement payments are included.'),
+    table(['Player', 'Balance', 'Days played', 'Court paid', 'Shuttlecocks paid', 'Total paid', 'Cost share'], report.balances.map(row => [
+      row.player_name, el('strong', { class: row.balance_cents < 0 ? 'negative' : 'positive' }, signed(row.balance_cents)),
+      row.days_played, money(row.court_paid_cents), money(row.shuttle_paid_cents),
+      money(row.expense_paid_cents), money(row.cost_cents)
     ])),
     el('h3', {}, 'Played sessions'),
     report.played.length ? table(['Date', 'Venue', 'Played'], report.played.map(session => [

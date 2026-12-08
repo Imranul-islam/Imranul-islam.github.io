@@ -41,3 +41,6 @@ fieldset{border:1px solid var(--line);border-radius:8px;min-width:0}
 .vote:disabled{cursor:default}
 .selected-out{background:#9d252a;border-color:#9d252a}
 .expenses li button{margin-left:10px}
+.vote-summary{font-weight:750}
+.negative{color:#9d252a}
+.positive{color:var(--green)}
